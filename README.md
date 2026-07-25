@@ -92,8 +92,17 @@ project root rather than as standalone script paths.
 | `02_baseline_models.ipynb` | Majority-class floor, logistic regression, random forest, XGBoost, threshold selection, held-out test evaluation |
 
 Running `02_baseline_models.ipynb` writes the selected model, its fitted
-feature pipeline and a metadata JSON to `artifacts/`. The model binaries
-are gitignored; the metadata is tracked.
+feature pipeline and a metadata JSON to `artifacts/`.
+
+The metadata JSON and `feature_pipeline.joblib` are tracked, so the
+transform a clone needs to reproduce inference is available without
+re-running the notebook. The trained model itself is gitignored at
+roughly 58 MB; regenerate it by running the notebook.
+
+`feature_pipeline.joblib` is a pickle produced by the versions in
+`requirements.txt`. It does not regenerate itself: change
+`build_feature_pipeline` and the tracked artefact goes stale until the
+notebook is re-run.
 
 
 ## Data Handling Notes

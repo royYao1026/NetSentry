@@ -16,7 +16,9 @@ data/processed/*
 
 .vscode/
 
-# Trained model binaries; metadata JSON is small and worth tracking.
+# Trained model binaries are too large to track. The metadata JSON and the
+# fitted feature pipeline are small and are what the inference API needs.
 artifacts/*
 !artifacts/.gitkeep
 !artifacts/*.json
+!artifacts/feature_pipeline.joblib
