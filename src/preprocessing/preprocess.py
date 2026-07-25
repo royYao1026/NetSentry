@@ -2,7 +2,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.impute import SimpleImputer
 from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 
 # Project paths and configuration
@@ -17,7 +20,65 @@ DEFAULT_DATA_PATH = (
 
 LABEL_COLUMN = "Label"
 TARGET_COLUMN = "is_attack"
+BENIGN_LABEL = "BENIGN"
 RANDOM_STATE = 42
+
+
+def clean_features(features: pd.DataFrame) -> pd.DataFrame:
+    """
+    Apply the feature cleaning rules shared by training and inference.
+
+    Positive and negative infinity become missing values so that a
+    single imputation strategy covers both absent and non-finite
+    measurements. Serving code must call this before the fitted
+    pipeline, otherwise live traffic is cleaned differently from the
+    training data.
+    """
+    return features.replace([np.inf, -np.inf], np.nan)
+
+
+def build_feature_pipeline(scale: bool = True) -> Pipeline:
+    """
+    Build the unfitted feature transformer.
+
+    Steps:
+        1. Median imputation for missing and non-finite values.
+        2. Optional standardisation.
+
+    Fit this on the training split only. Validation, test and live
+    traffic are transformed with the already fitted pipeline, which
+    keeps imputation medians and scaling statistics free of any
+    information from data the model has not been trained on.
+
+    Parameters:
+        scale (bool): standardise features. Required for distance and
+            gradient based models such as logistic regression. Leave
+            off for tree ensembles, which are invariant to monotone
+            feature rescaling.
+    """
+    steps: list[tuple[str, object]] = [
+        (
+            "imputer",
+            SimpleImputer(
+                strategy="median",
+                # Never silently drop a column that happens to be
+                # all missing in one split; the serving schema has to
+                # stay stable.
+                keep_empty_features=True,
+            ),
+        )
+    ]
+
+    if scale:
+        steps.append(("scaler", StandardScaler()))
+
+    pipeline = Pipeline(steps)
+
+    # Preserve column names so downstream feature importance and
+    # drift reports stay readable.
+    pipeline.set_output(transform="pandas")
+
+    return pipeline
 
 
 def load_binary_dataset(
@@ -34,6 +95,10 @@ def load_binary_dataset(
         1. Convert infinity to missing values.
         2. Remove feature patterns with conflicting binary labels.
         3. Remove duplicate feature/target rows.
+
+    Missing values are left in place. They are filled by the fitted
+    pipeline from build_feature_pipeline so that the imputation
+    statistics come from the training split alone.
     """
     data_path = Path(data_path)
 
@@ -56,7 +121,14 @@ def load_binary_dataset(
         df[LABEL_COLUMN]
         .astype(str)
         .str.strip()
+        .str.upper()
     )
+
+    if BENIGN_LABEL not in set(df[LABEL_COLUMN]):
+        raise ValueError(
+            f"No '{BENIGN_LABEL}' rows found. Every record would be "
+            "labelled as an attack."
+        )
 
     feature_columns = [
         column
@@ -65,15 +137,12 @@ def load_binary_dataset(
     ]
 
     # Convert positive and negative infinity to missing values.
-    df[feature_columns] = df[feature_columns].replace(
-        [np.inf, -np.inf],
-        np.nan,
-    )
+    df[feature_columns] = clean_features(df[feature_columns])
 
     # Create binary target before duplicate handling.
     df[TARGET_COLUMN] = (
         df[LABEL_COLUMN]
-        .ne("BENIGN")
+        .ne(BENIGN_LABEL)
         .astype("int8")
     )
 
@@ -130,6 +199,8 @@ def load_binary_dataset(
             f"{non_numeric_columns}"
         )
 
+    missing_total = int(X.isna().sum().sum())
+
     print("Dataset cleaning summary")
     print("------------------------")
     print(f"Original rows:                  {original_rows:,}")
@@ -148,8 +219,8 @@ def load_binary_dataset(
     print(f"Remaining rows:                 {len(df):,}")
     print(f"Number of features:             {X.shape[1]}")
     print(
-        "Missing values:                 "
-        f"{int(X.isna().sum().sum()):,}"
+        "Missing values (imputed later): "
+        f"{missing_total:,}"
     )
 
     return X, y
@@ -172,6 +243,9 @@ def create_binary_splits(
         training:   70%
         validation: 15%
         test:       15%
+
+    Features are returned unimputed and unscaled. Use
+    prepare_binary_data for model ready matrices.
     """
     X, y = load_binary_dataset(data_path)
 
@@ -200,6 +274,57 @@ def create_binary_splits(
         y_train,
         y_validation,
         y_test,
+    )
+
+
+def prepare_binary_data(
+    data_path: str | Path = DEFAULT_DATA_PATH,
+    scale: bool = True,
+) -> tuple[
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.Series,
+    pd.Series,
+    pd.Series,
+    Pipeline,
+]:
+    """
+    Produce model ready splits and the fitted feature pipeline.
+
+    The pipeline is fitted on the training split only and then applied
+    to validation and test. Persist the returned pipeline alongside the
+    trained model: the inference API needs it to transform live traffic
+    exactly as the training data was transformed.
+
+    Returns:
+        X_train, X_validation, X_test,
+        y_train, y_validation, y_test,
+        fitted pipeline
+    """
+    (
+        X_train,
+        X_validation,
+        X_test,
+        y_train,
+        y_validation,
+        y_test,
+    ) = create_binary_splits(data_path)
+
+    pipeline = build_feature_pipeline(scale=scale)
+
+    X_train = pipeline.fit_transform(X_train)
+    X_validation = pipeline.transform(X_validation)
+    X_test = pipeline.transform(X_test)
+
+    return (
+        X_train,
+        X_validation,
+        X_test,
+        y_train,
+        y_validation,
+        y_test,
+        pipeline,
     )
 
 
@@ -234,7 +359,8 @@ if __name__ == "__main__":
         y_train,
         y_validation,
         y_test,
-    ) = create_binary_splits()
+        feature_pipeline,
+    ) = prepare_binary_data()
 
     print("\nBinary split summary")
     print("--------------------")
@@ -247,3 +373,18 @@ if __name__ == "__main__":
     print(f"X_train:      {X_train.shape}")
     print(f"X_validation: {X_validation.shape}")
     print(f"X_test:       {X_test.shape}")
+
+    print("\nPost-transform checks")
+    print("---------------------")
+    print(
+        "Missing values remaining: "
+        f"{int(X_train.isna().sum().sum())}"
+    )
+    print(
+        "Train mean (first feature):  "
+        f"{X_train.iloc[:, 0].mean():.6f}"
+    )
+    print(
+        "Train stdev (first feature): "
+        f"{X_train.iloc[:, 0].std():.6f}"
+    )

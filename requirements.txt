@@ -1,8 +1,44 @@
-numpy
-pandas
-matplotlib
-seaborn
-scikit-learn
-jupyter
-ipykernel
-xgboost
+# Active dependencies
+#
+# Lower bounds reflect features the code actually relies on:
+#   scikit-learn >= 1.2  Pipeline.set_output, SimpleImputer(keep_empty_features)
+#
+# Install with:
+#   pip install -r requirements.txt
+
+# Data
+numpy>=2.0
+pandas>=2.2
+
+# Modelling
+scikit-learn>=1.2
+xgboost>=2.0
+joblib>=1.3
+
+# Exploration
+matplotlib>=3.8
+seaborn>=0.13
+jupyter>=1.0
+ipykernel>=6.0
+
+
+# Planned dependencies
+#
+# The README describes a serving and monitoring stack that no module
+# imports yet. Left commented so the working install stays small;
+# uncomment each line as the corresponding component lands.
+
+# Serving
+# fastapi>=0.110
+# uvicorn>=0.29
+# pydantic>=2.0
+
+# Streaming
+# kafka-python>=2.0
+
+# Deep learning
+# torch>=2.2
+
+# Experiment tracking and drift monitoring
+# mlflow>=2.12
+# evidently>=0.4

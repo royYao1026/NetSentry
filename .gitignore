@@ -15,3 +15,8 @@ data/processed/*
 .ipynb_checkpoints/
 
 .vscode/
+
+# Trained model binaries; metadata JSON is small and worth tracking.
+artifacts/*
+!artifacts/.gitkeep
+!artifacts/*.json
